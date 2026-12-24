@@ -43,6 +43,8 @@ export default function App() {
   const activeContactRef = useRef<Contact | null>(null);
   const peerReadyRef = useRef(false);
   const typingTimerRef = useRef<number | null>(null);
+  const reconnectTimerRef = useRef<number | null>(null);
+  const reconnectAttemptsRef = useRef(0);
 
   async function run(action: () => Promise<void>) {
     setBusy(true);
@@ -56,13 +58,42 @@ export default function App() {
     }
   }
 
+  function schedulePeerReconnect(peer: Peer) {
+    if (reconnectTimerRef.current || peerRef.current !== peer) {
+      return;
+    }
+    if (reconnectAttemptsRef.current >= 5) {
+      setError('Não foi possível reconectar ao signaling. Recarregue a página.');
+      return;
+    }
+    const delay = 1000 * 2 ** reconnectAttemptsRef.current;
+    reconnectAttemptsRef.current += 1;
+    reconnectTimerRef.current = window.setTimeout(() => {
+      reconnectTimerRef.current = null;
+      if (peerRef.current !== peer) {
+        return;
+      }
+      try {
+        peer.reconnect();
+      } catch {
+        schedulePeerReconnect(peer);
+      }
+    }, delay);
+  }
+
   function cleanupPeer() {
+    if (reconnectTimerRef.current) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    reconnectAttemptsRef.current = 0;
     callManagerRef.current?.destroy();
     callManagerRef.current = null;
     connectionsRef.current.forEach((connection) => connection.close());
     connectionsRef.current.clear();
-    peerRef.current?.destroy();
+    const peer = peerRef.current;
     peerRef.current = null;
+    peer?.destroy();
     peerReadyRef.current = false;
     setOnlineContacts(new Set());
   }
@@ -189,6 +220,11 @@ export default function App() {
     });
     callManagerRef.current = callManager;
     peer.on('open', () => {
+      reconnectAttemptsRef.current = 0;
+      if (reconnectTimerRef.current) {
+        window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
       peerReadyRef.current = true;
       setError(null);
       const saved = getContacts(nextProfile.username);
@@ -205,10 +241,17 @@ export default function App() {
         setError('Este @usuario já está em uso. Escolha outro nome de usuário.');
       } else {
         setError(peerError.message);
+        const errorType = String(peerError.type);
+        if (errorType === 'network' || errorType === 'server-error' || errorType === 'disconnected') {
+          peerReadyRef.current = false;
+          schedulePeerReconnect(peer);
+        }
       }
     });
     peer.on('disconnected', () => {
-      setError('A conexão com o servidor de signaling foi perdida. Recarregue a página.');
+      peerReadyRef.current = false;
+      setError('Conexão de signaling perdida. Reconectando...');
+      schedulePeerReconnect(peer);
     });
   }
 
