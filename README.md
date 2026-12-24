@@ -1,37 +1,26 @@
 # EasySpeak
 
-EasySpeak é um chat web geral para conversas individuais e grupos, integrado ao servidor [Tinode](https://github.com/tinode/chat).
-
-## Funcionalidades
-
-- Cadastro e login no Tinode
-- Busca de usuários
-- Conversas individuais e grupos
-- Histórico de mensagens
-- Envio e recebimento em tempo real via WebSocket
-- Layout responsivo para desktop e celular
+EasySpeak é um mensageiro web completo de uso geral, com chat em tempo real, envio de áudio, imagens e arquivos, além de chamadas de voz e vídeo com WebRTC nativo.
 
 ## Stack
 
-- React + TypeScript + Vite
-- Tinode SDK JavaScript
-- PostgreSQL + Tinode via Docker Compose
-- Nginx para servir o build de produção
+- Frontend: React, TypeScript, Vite e Tailwind CSS
+- Backend: Node.js, Express e Socket.io
+- Armazenamento: memória no servidor
+- Chamadas: WebRTC nativo com STUN público gratuito
 
-## Configuração
+## Recursos
 
-Copie o arquivo de exemplo e preencha a chave de API válida para o seu servidor Tinode:
-
-```bash
-cp .env.example .env
-```
-
-```dotenv
-VITE_TINODE_URL=http://localhost:6060
-VITE_TINODE_API_KEY=sua-chave-api-aqui
-```
-
-A chave de API pode ser gerada com a utility `keygen` do Tinode. Não versione credenciais reais no repositório.
+- Cadastro e login com nome de exibição, usuário e senha
+- Login rápido com conta de demonstração
+- Lista automática de usuários e presença online/offline
+- Mensagens de texto com horário e status enviado/lido
+- Indicador de digitando em tempo real
+- Gravação de áudio pelo microfone
+- Envio de imagens e arquivos locais
+- Ligações de voz e vídeo com sinalização Socket.io
+- Toque de chamada gerado com Web Audio API
+- Controles de microfone, câmera e encerramento da chamada
 
 ## Executando localmente
 
@@ -40,29 +29,25 @@ npm install
 npm run dev
 ```
 
-Abra `http://localhost:5173`.
+O frontend estará em `http://localhost:5173` e o backend em `http://localhost:3000`.
 
-## Executando com Docker
+Para testar em duas abas:
+
+1. Abra `http://localhost:5173` em duas abas ou janelas.
+2. Em cada uma, clique em **Teste rápido** para criar uma conta de demonstração diferente.
+3. Selecione o outro usuário na lista de contatos.
+4. Envie mensagens, áudio, imagens ou inicie uma chamada.
+
+O microfone e a câmera exigem permissão do navegador. Em produção, use HTTPS; em desenvolvimento local, `localhost` é considerado ambiente seguro.
+
+## Build e execução de produção
 
 ```bash
-cp .env.example .env
-docker compose up --build
+npm run build
+npm start
 ```
 
-O chat ficará em `http://localhost:5173` e o Tinode em `http://localhost:6060`.
-
-Para usar em outro servidor, altere `VITE_TINODE_URL` para o endereço público do Tinode antes de buildar a imagem.
-
-## GitHub Pages
-
-O workflow `.github/workflows/pages.yml` gera e publica o site quando há uma alteração no `main`.
-
-Para usar um servidor Tinode próprio no site publicado, configure no GitHub:
-
-- Variável de repositório `VITE_TINODE_URL` com a URL do servidor.
-- Secret de repositório `VITE_TINODE_API_KEY` com a chave de API.
-
-Sem essas configurações, o site usa o sandbox do Tinode como endereço padrão e permite informar a chave na tela de login.
+O servidor Express passa a servir o frontend e o Socket.io na mesma origem, em `http://localhost:3000`.
 
 ## Verificações
 
@@ -72,8 +57,8 @@ npm run typecheck
 npm run build
 ```
 
-## Licença e produção
+## Armazenamento e chamadas
 
-O servidor Tinode usa GPLv3; o SDK JavaScript usa Apache 2.0. Verifique as obrigações da licença antes de distribuir ou comercializar o produto.
+Usuários, sessões e mensagens ficam apenas em memória e são perdidos quando o servidor reinicia. Não são necessários bancos externos, serviços pagos ou chaves de API.
 
-Para produção, configure TLS, credenciais de banco seguras, backups, monitoramento e os serviços STUN/TURN necessários para chamadas de voz e vídeo.
+As chamadas usam somente `RTCPeerConnection` e os servidores STUN públicos `stun:stun.l.google.com:19302` e `stun:stun1.l.google.com:19302`. Para chamadas entre redes com NAT restritivo, pode ser necessário configurar um servidor TURN.

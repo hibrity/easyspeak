@@ -1,22 +1,31 @@
+export interface User {
+  id: string;
+  username: string;
+  displayName: string;
+}
+
+export type MessageKind = 'text' | 'image' | 'audio' | 'file';
+
 export interface ChatMessage {
   id: string;
-  seq: number;
   from: string;
-  text: string;
-  timestamp: Date;
-  own: boolean;
+  to: string;
+  kind: MessageKind;
+  text?: string;
+  dataUrl?: string;
+  name?: string;
+  mimeType?: string;
+  createdAt: string;
+  status: 'sent' | 'read';
 }
 
-export interface Conversation {
-  id: string;
-  title: string;
-  kind: 'direct' | 'group';
-  lastMessage: string;
-  lastAt?: Date;
-  unread: number;
-}
+export type CallType = 'voice' | 'video';
 
-export interface UserResult {
-  id: string;
-  name: string;
+export interface CallState {
+  callId: string;
+  peerId: string;
+  peerName: string;
+  callType: CallType;
+  direction: 'incoming' | 'outgoing';
+  status: 'incoming' | 'ringing' | 'active';
 }
