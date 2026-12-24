@@ -1,5 +1,6 @@
-import type { Socket } from 'socket.io-client';
-import type { CallState, CallType, User } from './types';
+import type { MediaConnection, Peer } from 'peerjs';
+import type { CallState, CallType, Profile } from './types';
+import { createId } from './utils';
 
 interface CallCallbacks {
   onStateChange: (state: CallState | null) => void;
@@ -8,143 +9,81 @@ interface CallCallbacks {
   onError: (message: string) => void;
 }
 
-interface IncomingCallPayload {
-  callId: string;
-  from: string;
-  fromName?: string;
-  callType: CallType;
-  sdp?: RTCSessionDescriptionInit;
-}
-
-interface SignalPayload {
-  callId: string;
-  from: string;
-  sdp?: RTCSessionDescriptionInit;
-  candidate?: RTCIceCandidateInit;
-}
-
-const ICE_SERVERS = [
-  {
-    urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'],
-  },
-];
-
-function createId() {
-  return typeof crypto.randomUUID === 'function'
-    ? crypto.randomUUID()
-    : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-}
-
-function sessionDescription(description: RTCSessionDescription | null) {
-  return description ? { type: description.type, sdp: description.sdp } : undefined;
-}
-
 export class CallManager {
-  private socket: Socket;
+  private peer: Peer;
   private callbacks: CallCallbacks;
-  private currentUser: User;
+  private currentUser: Profile;
   private state: CallState | null = null;
-  private peerConnection: RTCPeerConnection | null = null;
+  private mediaConnection: MediaConnection | null = null;
   private localStream: MediaStream | null = null;
-  private remoteStream: MediaStream | null = null;
-  private pendingCandidates: RTCIceCandidateInit[] = [];
-  private offer: RTCSessionDescriptionInit | null = null;
   private audioContext: AudioContext | null = null;
   private oscillator: OscillatorNode | null = null;
 
-  constructor(socket: Socket, currentUser: User, callbacks: CallCallbacks) {
-    this.socket = socket;
+  constructor(peer: Peer, currentUser: Profile, callbacks: CallCallbacks) {
+    this.peer = peer;
     this.currentUser = currentUser;
     this.callbacks = callbacks;
-    this.socket.on('incoming-call', this.handleIncoming);
-    this.socket.on('call-accepted', this.handleAccepted);
-    this.socket.on('call-rejected', this.handleEnded);
-    this.socket.on('ice-candidate', this.handleIceCandidate);
-    this.socket.on('end-call', this.handleEnded);
+    this.peer.on('call', this.handleIncomingCall);
   }
 
-  startCall = async (peer: User, callType: CallType) => {
+  startCall = async (contactUsername: string, callType: CallType, displayName?: string) => {
     if (this.state) {
       throw new Error('Já existe uma chamada ativa.');
     }
-    const callId = createId();
     this.setState({
-      callId,
-      peerId: peer.id,
-      peerName: peer.displayName,
+      callId: createId(),
+      peerId: contactUsername,
+      peerName: displayName || contactUsername,
       callType,
       direction: 'outgoing',
       status: 'ringing',
     });
     try {
-      await this.setupPeerConnection(peer.id, callId, callType);
-      const offer = await this.peerConnection!.createOffer();
-      await this.peerConnection!.setLocalDescription(offer);
-      this.offer = offer;
-      this.socket.emit('call-user', {
-        to: peer.id,
-        callId,
-        callType,
-        sdp: sessionDescription(this.peerConnection!.localDescription),
-        fromName: this.currentUser.displayName,
+      const stream = await this.getLocalStream(callType);
+      const call = this.peer.call(contactUsername, stream, {
+        metadata: {
+          callType,
+          fromName: this.currentUser.displayName,
+        },
       });
+      this.mediaConnection = call;
+      this.bindCall(call);
     } catch (error) {
-      this.endCall(false);
+      this.endCall();
       throw error;
     }
   };
 
   acceptCall = async () => {
     const state = this.state;
-    if (!state || state.direction !== 'incoming') {
+    if (!state || state.direction !== 'incoming' || !this.mediaConnection) {
       return;
     }
     this.stopRingtone();
     try {
-      await this.setupPeerConnection(state.peerId, state.callId, state.callType);
-      if (this.offer) {
-        await this.peerConnection!.setRemoteDescription(this.offer);
-        await this.flushCandidates();
-      }
-      const answer = await this.peerConnection!.createAnswer();
-      await this.peerConnection!.setLocalDescription(answer);
-      this.socket.emit('call-accepted', {
-        to: state.peerId,
-        callId: state.callId,
-        sdp: sessionDescription(this.peerConnection!.localDescription),
-      });
+      const stream = await this.getLocalStream(state.callType);
+      this.mediaConnection.answer(stream);
       this.setState({ ...state, status: 'active' });
     } catch (error) {
       this.callbacks.onError(error instanceof Error ? error.message : 'Falha ao atender a chamada.');
-      this.endCall(true);
+      this.endCall();
     }
   };
 
   rejectCall = () => {
-    const state = this.state;
-    if (!state) {
-      return;
-    }
-    this.socket.emit('call-rejected', { to: state.peerId, callId: state.callId });
-    this.endCall(false);
+    this.endCall();
   };
 
-  endCall = (notify = true) => {
-    const state = this.state;
-    if (notify && state) {
-      this.socket.emit('end-call', { to: state.peerId, callId: state.callId });
-    }
+  endCall = () => {
+    const connection = this.mediaConnection;
+    this.mediaConnection = null;
+    this.setState(null);
+    connection?.close();
     this.stopRingtone();
     this.localStream?.getTracks().forEach((track) => track.stop());
     this.localStream = null;
-    this.remoteStream = null;
-    this.peerConnection?.close();
-    this.peerConnection = null;
-    this.pendingCandidates = [];
-    this.offer = null;
     this.callbacks.onLocalStream(null);
     this.callbacks.onRemoteStream(null);
-    this.setState(null);
   };
 
   toggleMicrophone = () => {
@@ -172,12 +111,8 @@ export class CallManager {
   };
 
   destroy = () => {
-    this.endCall(false);
-    this.socket.off('incoming-call', this.handleIncoming);
-    this.socket.off('call-accepted', this.handleAccepted);
-    this.socket.off('call-rejected', this.handleEnded);
-    this.socket.off('ice-candidate', this.handleIceCandidate);
-    this.socket.off('end-call', this.handleEnded);
+    this.endCall();
+    this.peer.off('call', this.handleIncomingCall);
   };
 
   private setState(state: CallState | null) {
@@ -185,90 +120,51 @@ export class CallManager {
     this.callbacks.onStateChange(state);
   }
 
-  private async setupPeerConnection(peerId: string, callId: string, callType: CallType) {
-    const peerConnection = new RTCPeerConnection({ iceServers: ICE_SERVERS });
-    this.peerConnection = peerConnection;
+  private async getLocalStream(callType: CallType) {
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: true,
       video: callType === 'video',
     });
     this.localStream = stream;
     this.callbacks.onLocalStream(stream);
-    stream.getTracks().forEach((track) => peerConnection.addTrack(track, stream));
-    peerConnection.ontrack = (event) => {
-      this.remoteStream = event.streams[0] || new MediaStream([event.track]);
-      this.callbacks.onRemoteStream(this.remoteStream);
-    };
-    peerConnection.onicecandidate = (event) => {
-      if (event.candidate) {
-        this.socket.emit('ice-candidate', {
-          to: peerId,
-          callId,
-          candidate: event.candidate.toJSON(),
-        });
+    return stream;
+  }
+
+  private bindCall(call: MediaConnection) {
+    call.on('stream', (stream) => {
+      this.callbacks.onRemoteStream(stream);
+      if (this.state) {
+        this.setState({ ...this.state, status: 'active' });
       }
-    };
+    });
+    call.on('close', () => {
+      if (this.mediaConnection === call) {
+        this.endCall();
+      }
+    });
+    call.on('error', (error) => {
+      this.callbacks.onError(error.message || 'Erro na chamada.');
+      this.endCall();
+    });
   }
 
-  private async flushCandidates() {
-    if (!this.peerConnection) {
-      return;
-    }
-    for (const candidate of this.pendingCandidates) {
-      await this.peerConnection.addIceCandidate(candidate);
-    }
-    this.pendingCandidates = [];
-  }
-
-  private handleIncoming = (payload: IncomingCallPayload) => {
+  private handleIncomingCall = (call: MediaConnection) => {
     if (this.state) {
-      this.socket.emit('call-rejected', { to: payload.from, callId: payload.callId });
+      call.close();
       return;
     }
-    this.offer = payload.sdp || null;
+    const callType = (call.metadata?.callType as CallType) || 'voice';
+    this.mediaConnection = call;
     this.setState({
-      callId: payload.callId,
-      peerId: payload.from,
-      peerName: payload.fromName || 'Chamada',
-      callType: payload.callType || 'voice',
+      callId: createId(),
+      peerId: call.peer,
+      peerName: call.metadata?.fromName || call.peer,
+      callType,
       direction: 'incoming',
       status: 'incoming',
     });
+    this.bindCall(call);
     this.startRingtone();
-  };
-
-  private handleAccepted = async (payload: SignalPayload) => {
-    if (!this.state || this.state.callId !== payload.callId || !this.peerConnection || !payload.sdp) {
-      return;
-    }
-    try {
-      await this.peerConnection.setRemoteDescription(payload.sdp);
-      await this.flushCandidates();
-      this.setState({ ...this.state, status: 'active' });
-    } catch (error) {
-      this.callbacks.onError(error instanceof Error ? error.message : 'Falha na chamada.');
-    }
-  };
-
-  private handleIceCandidate = async (payload: SignalPayload) => {
-    if (!this.state || this.state.callId !== payload.callId || !payload.candidate) {
-      return;
-    }
-    try {
-      if (this.peerConnection?.remoteDescription) {
-        await this.peerConnection.addIceCandidate(payload.candidate);
-      } else {
-        this.pendingCandidates.push(payload.candidate);
-      }
-    } catch (error) {
-      this.callbacks.onError(error instanceof Error ? error.message : 'Falha no candidato ICE.');
-    }
-  };
-
-  private handleEnded = (payload: SignalPayload) => {
-    if (this.state?.callId === payload.callId) {
-      this.endCall(false);
-    }
   };
 
   private startRingtone() {

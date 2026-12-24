@@ -1,10 +1,14 @@
-export interface User {
-  id: string;
+export interface Profile {
   username: string;
   displayName: string;
 }
 
-export type MessageKind = 'text' | 'image' | 'audio' | 'file';
+export interface Contact {
+  username: string;
+  displayName: string;
+}
+
+export type MessageKind = 'text' | 'image' | 'audio';
 
 export interface ChatMessage {
   id: string;

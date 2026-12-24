@@ -1,15 +1,15 @@
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
-import type { ChatMessage, User } from '../lib/types';
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent } from 'react';
+import type { ChatMessage, Contact, Profile } from '../lib/types';
 import { formatTime, initials } from '../lib/utils';
 
 interface ChatWindowProps {
-  currentUser: User;
-  peer: User;
+  profile: Profile;
+  contact: Contact;
   messages: ChatMessage[];
   online: boolean;
   typing: boolean;
   onSendText: (text: string) => void;
-  onSendFile: (file: File, kind: 'image' | 'file') => void;
+  onSendImage: (file: File) => void;
   onSendAudio: (blob: Blob) => void;
   onTyping: () => void;
   onStartCall: (callType: 'voice' | 'video') => void;
@@ -18,13 +18,13 @@ interface ChatWindowProps {
 }
 
 export default function ChatWindow({
-  currentUser,
-  peer,
+  profile,
+  contact,
   messages,
   online,
   typing,
   onSendText,
-  onSendFile,
+  onSendImage,
   onSendAudio,
   onTyping,
   onStartCall,
@@ -35,7 +35,6 @@ export default function ChatWindow({
   const [recording, setRecording] = useState(false);
   const endRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
 
@@ -61,10 +60,10 @@ export default function ChatWindow({
     }
   }
 
-  function handleFile(event: React.ChangeEvent<HTMLInputElement>, kind: 'image' | 'file') {
+  function handleImage(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     if (file) {
-      onSendFile(file, kind);
+      onSendImage(file);
     }
     event.target.value = '';
   }
@@ -104,11 +103,11 @@ export default function ChatWindow({
       <header className="flex items-center gap-3 border-b border-slate-800 bg-slate-900 p-4">
         <button type="button" onClick={onBack} className="text-slate-400 md:hidden">←</button>
         <span className="flex h-11 w-11 items-center justify-center rounded-full bg-slate-700 font-bold text-slate-200">
-          {initials(peer.displayName)}
+          {initials(contact.displayName)}
         </span>
         <div className="min-w-0 flex-1">
-          <h2 className="truncate font-semibold text-white">{peer.displayName}</h2>
-          <p className="text-xs text-slate-400">@{peer.username} · {online ? 'online' : 'offline'}</p>
+          <h2 className="truncate font-semibold text-white">{contact.displayName}</h2>
+          <p className="text-xs text-slate-400">@{contact.username} · {online ? 'online' : 'offline'}</p>
         </div>
         <button
           type="button"
@@ -133,7 +132,7 @@ export default function ChatWindow({
           <p className="py-10 text-center text-sm text-slate-500">Nenhuma mensagem ainda. Diga olá!</p>
         )}
         {messages.map((message) => {
-          const own = message.from === currentUser.id;
+          const own = message.from === profile.username;
           return (
             <div key={message.id} className={`flex ${own ? 'justify-end' : 'justify-start'}`}>
               <div className={`max-w-[80%] rounded-2xl px-4 py-2 ${own ? 'bg-emerald-600 text-white' : 'bg-slate-800 text-slate-100'}`}>
@@ -144,11 +143,6 @@ export default function ChatWindow({
                 {message.kind === 'audio' && message.dataUrl && (
                   <audio controls src={message.dataUrl} className="max-w-full" />
                 )}
-                {message.kind === 'file' && message.dataUrl && (
-                  <a href={message.dataUrl} download={message.name} className="text-sm underline">
-                    📎 {message.name || 'Arquivo'}
-                  </a>
-                )}
                 <div className={`mt-1 flex items-center gap-2 text-[10px] ${own ? 'text-emerald-100' : 'text-slate-400'}`}>
                   <time>{formatTime(message.createdAt)}</time>
                   {own && <span>{message.status === 'read' ? 'Lida ✓✓' : 'Enviada ✓'}</span>}
@@ -157,17 +151,21 @@ export default function ChatWindow({
             </div>
           );
         })}
-        {typing && <p className="text-xs italic text-slate-400">{peer.displayName} está digitando...</p>}
+        {typing && <p className="text-xs italic text-slate-400">{contact.displayName} está digitando...</p>}
         <div ref={endRef} />
       </section>
 
       <form onSubmit={sendText} className="border-t border-slate-800 bg-slate-900 p-3">
         <div className="mb-2 flex flex-wrap gap-2">
-          <input ref={imageInputRef} type="file" accept="image/*" className="hidden" onChange={(event) => handleFile(event, 'image')} />
-          <input ref={fileInputRef} type="file" className="hidden" onChange={(event) => handleFile(event, 'file')} />
-          <button type="button" onClick={() => imageInputRef.current?.click()} className="rounded-lg bg-slate-800 px-3 py-1 text-xs text-slate-200">🖼 Imagem</button>
-          <button type="button" onClick={() => fileInputRef.current?.click()} className="rounded-lg bg-slate-800 px-3 py-1 text-xs text-slate-200">📎 Arquivo</button>
-          <button type="button" onClick={() => void toggleRecording()} className={`rounded-lg px-3 py-1 text-xs ${recording ? 'bg-red-600 text-white' : 'bg-slate-800 text-slate-200'}`}>
+          <input ref={imageInputRef} type="file" accept="image/*" className="hidden" onChange={handleImage} />
+          <button type="button" onClick={() => imageInputRef.current?.click()} className="rounded-lg bg-slate-800 px-3 py-1 text-xs text-slate-200">
+            🖼 Imagem
+          </button>
+          <button
+            type="button"
+            onClick={() => void toggleRecording()}
+            className={`rounded-lg px-3 py-1 text-xs ${recording ? 'bg-red-600 text-white' : 'bg-slate-800 text-slate-200'}`}
+          >
             {recording ? '■ Parar gravação' : '🎤 Áudio'}
           </button>
         </div>
