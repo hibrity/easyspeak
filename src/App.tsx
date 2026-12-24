@@ -9,9 +9,11 @@ import { createPeer } from './lib/peer';
 import {
   clearProfile,
   getContacts,
+  getLastContactUsername,
   getMessages,
   getStoredProfile,
   saveContacts,
+  saveLastContactUsername,
   saveMessages,
   saveProfile,
 } from './lib/storage';
@@ -204,11 +206,12 @@ export default function App() {
     setupConnection(peer.connect(contact.username, { reliable: true }));
   }
 
-  function startPeer(nextProfile: Profile) {
+  function startPeer(nextProfile: Profile, activateImmediately: boolean) {
     cleanupPeer();
     profileRef.current = nextProfile;
-    setProfile(nextProfile);
-    saveProfile(nextProfile);
+    if (activateImmediately) {
+      setProfile(nextProfile);
+    }
     setContacts(getContacts(nextProfile.username));
     const peer = createPeer(nextProfile.username);
     peerRef.current = peer;
@@ -226,19 +229,25 @@ export default function App() {
         reconnectTimerRef.current = null;
       }
       peerReadyRef.current = true;
+      saveProfile(nextProfile);
+      setProfile(nextProfile);
       setError(null);
       const saved = getContacts(nextProfile.username);
       setContacts(saved);
       saved.forEach(connectToContact);
+      const lastUsername = getLastContactUsername(nextProfile.username);
+      const lastContact = saved.find((contact) => contact.username === lastUsername);
+      if (lastContact) {
+        selectContact(lastContact);
+      }
     });
     peer.on('connection', handleIncomingConnection);
     peer.on('error', (peerError) => {
       if (peerError.type === 'unavailable-id') {
-        clearProfile();
-        profileRef.current = null;
-        setProfile(null);
-        setContacts([]);
-        setError('Este @usuario já está em uso. Escolha outro nome de usuário.');
+        if (!activateImmediately) {
+          profileRef.current = null;
+        }
+        setError('Este @usuario já está em uso. Toque em Trocar para escolher outro.');
       } else {
         setError(peerError.message);
         const errorType = String(peerError.type);
@@ -258,7 +267,7 @@ export default function App() {
   useEffect(() => {
     const stored = getStoredProfile();
     if (stored) {
-      void run(async () => startPeer(stored));
+      void run(async () => startPeer(stored, true));
     }
     return () => {
       cleanupPeer();
@@ -277,7 +286,7 @@ export default function App() {
       if (!displayName.trim()) {
         throw new Error('Informe seu nome de exibição.');
       }
-      startPeer({ username: cleanUsername, displayName: displayName.trim() });
+      startPeer({ username: cleanUsername, displayName: displayName.trim() }, false);
     });
   }
 
@@ -301,12 +310,16 @@ export default function App() {
     }
     activeContactRef.current = contact;
     setActiveContact(contact);
+    saveLastContactUsername(currentProfile.username, contact.username);
     setTyping(false);
     setMessages(getMessages(currentProfile.username, contact.username));
     connectToContact(contact);
   }
 
   function backToContacts() {
+    if (profileRef.current) {
+      saveLastContactUsername(profileRef.current.username, null);
+    }
     activeContactRef.current = null;
     setActiveContact(null);
     setMessages([]);

@@ -13,6 +13,7 @@ EasySpeak é um mensageiro web 100% frontend/estático, com conversas P2P, áudi
 ## Recursos
 
 - Perfil com nome de exibição e `@usuario` único usado como ID PeerJS
+- Perfil persistente no navegador; ao reabrir, a última conversa é restaurada automaticamente
 - Copia de `@usuario` e link de convite
 - Adição de contatos pelo `@usuario`
 - Chat P2P com texto, horário, status lido e indicador de digitando

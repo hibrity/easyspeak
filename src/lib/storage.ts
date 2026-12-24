@@ -3,6 +3,7 @@ import type { ChatMessage, Contact, Profile } from './types';
 const PROFILE_KEY = 'easyspeak-profile';
 const contactsKey = (username: string) => `easyspeak-contacts-${username}`;
 const messagesKey = (username: string, contactUsername: string) => `easyspeak-messages-${username}-${contactUsername}`;
+const lastContactKey = (username: string) => `easyspeak-last-contact-${username}`;
 
 function readJson<T>(key: string, fallback: T): T {
   const raw = localStorage.getItem(key);
@@ -42,4 +43,16 @@ export function getMessages(username: string, contactUsername: string): ChatMess
 
 export function saveMessages(username: string, contactUsername: string, messages: ChatMessage[]) {
   localStorage.setItem(messagesKey(username, contactUsername), JSON.stringify(messages));
+}
+
+export function getLastContactUsername(username: string): string | null {
+  return localStorage.getItem(lastContactKey(username));
+}
+
+export function saveLastContactUsername(username: string, contactUsername: string | null) {
+  if (contactUsername) {
+    localStorage.setItem(lastContactKey(username), contactUsername);
+  } else {
+    localStorage.removeItem(lastContactKey(username));
+  }
 }
