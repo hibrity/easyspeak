@@ -3,6 +3,8 @@ dist/
 dist-ssr/
 coverage/
 .env
-.env.local
+.env.*
+!.env.example
+!.env.server.example
 *.log
 .DS_Store
