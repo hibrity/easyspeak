@@ -1,0 +1,26 @@
+services:
+  postgres:
+    image: postgres:15-bookworm
+    environment:
+      POSTGRES_DB: tinode
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  tinode:
+    image: tinode/tinode-postgres:latest
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      WAIT_FOR: "postgres:5432"
+    ports:
+      - "6060:6060"
+
+volumes:
+  postgres_data:
