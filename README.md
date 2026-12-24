@@ -18,20 +18,40 @@ EasySpeak é um chat web geral para conversas individuais e grupos, integrado ao
 - PostgreSQL + Tinode via Docker Compose
 - Nginx para servir o build de produção
 
-## Configuração
+## Configuração de chaves
 
-Copie o arquivo de exemplo e preencha a chave de API válida para o seu servidor Tinode:
+O Tinode utiliza um par de valores:
+
+- **API key**: configurada no cliente web.
+- **HMAC salt**: configurado no servidor Tinode.
+
+Gere os valores localmente com o utilitário oficial do Tinode:
+
+```bash
+git clone https://github.com/tinode/chat.git
+cd chat
+go run ./keygen
+```
+
+O utilitário exibirá a `API key` e o `HMAC salt`. Preencha os arquivos de configuração locais:
 
 ```bash
 cp .env.example .env
+cp .env.server.example .env.server
 ```
 
 ```dotenv
+# .env
 VITE_TINODE_URL=http://localhost:6060
-VITE_TINODE_API_KEY=sua-chave-api-aqui
+VITE_TINODE_API_KEY=<api-key-gerada>
 ```
 
-A chave de API pode ser gerada com a utility `keygen` do Tinode. Não versione credenciais reais no repositório.
+```dotenv
+# .env.server
+API_KEY_SALT=<hmac-salt-gerado>
+```
+
+Os arquivos `.env` e `.env.server` estão ignorados pelo Git e pelo Docker. Não versione credenciais reais.
 
 ## Executando localmente
 
@@ -44,8 +64,9 @@ Abra `http://localhost:5173`.
 
 ## Executando com Docker
 
+Configure `.env` e `.env.server` como descrito acima e execute:
+
 ```bash
-cp .env.example .env
 docker compose up --build
 ```
 
@@ -57,12 +78,12 @@ Para usar em outro servidor, altere `VITE_TINODE_URL` para o endereço público 
 
 O workflow `.github/workflows/pages.yml` gera e publica o site quando há uma alteração no `main`.
 
-Para usar um servidor Tinode próprio no site publicado, configure no GitHub:
+Configure no GitHub:
 
 - Variável de repositório `VITE_TINODE_URL` com a URL do servidor.
 - Secret de repositório `VITE_TINODE_API_KEY` com a chave de API.
 
-Sem essas configurações, o site usa o sandbox do Tinode como endereço padrão e permite informar a chave na tela de login.
+O `API_KEY_SALT` permanece somente no servidor Tinode e não deve ser configurado no GitHub Actions.
 
 ## Verificações
 
