@@ -1,26 +1,27 @@
 # EasySpeak
 
-EasySpeak é um mensageiro web completo de uso geral, com chat em tempo real, envio de áudio, imagens e arquivos, além de chamadas de voz e vídeo com WebRTC nativo.
+EasySpeak é um mensageiro web 100% frontend/estático, com conversas P2P, áudio, imagens comprimidas e chamadas de voz e vídeo via WebRTC.
 
-## Stack
+## Arquitetura
 
 - Frontend: React, TypeScript, Vite e Tailwind CSS
-- Backend: Node.js, Express e Socket.io
-- Armazenamento: memória no servidor
-- Chamadas: WebRTC nativo com STUN público gratuito
+- Conexões P2P: PeerJS com o servidor público `0.peerjs.com`
+- WebRTC: `RTCPeerConnection` e STUN público do Google
+- Perfil, contatos e histórico: `localStorage` do navegador
+- Sem backend Node.js, sem banco externo e sem chaves de API
 
 ## Recursos
 
-- Cadastro e login com nome de exibição, usuário e senha
-- Login rápido com conta de demonstração
-- Lista automática de usuários e presença online/offline
-- Mensagens de texto com horário e status enviado/lido
-- Indicador de digitando em tempo real
-- Gravação de áudio pelo microfone
-- Envio de imagens e arquivos locais
-- Ligações de voz e vídeo com sinalização Socket.io
+- Perfil com nome de exibição e `@usuario` único usado como ID PeerJS
+- Copia de `@usuario` e link de convite
+- Adição de contatos pelo `@usuario`
+- Chat P2P com texto, horário, status lido e indicador de digitando
+- Status online/offline pelo canal de dados
+- Gravação de áudio pelo microfone com player no chat
+- Envio de imagens locais comprimidas
+- Chamadas de voz e vídeo com PeerJS `MediaConnection`
 - Toque de chamada gerado com Web Audio API
-- Controles de microfone, câmera e encerramento da chamada
+- Tela de chamada com vídeo remoto, miniatura local, cronômetro e controles
 
 ## Executando localmente
 
@@ -29,25 +30,35 @@ npm install
 npm run dev
 ```
 
-O frontend estará em `http://localhost:5173` e o backend em `http://localhost:3000`.
+Abra `http://localhost:5173`.
 
-Para testar em duas abas:
-
-1. Abra `http://localhost:5173` em duas abas ou janelas.
-2. Em cada uma, clique em **Teste rápido** para criar uma conta de demonstração diferente.
-3. Selecione o outro usuário na lista de contatos.
-4. Envie mensagens, áudio, imagens ou inicie uma chamada.
-
-O microfone e a câmera exigem permissão do navegador. Em produção, use HTTPS; em desenvolvimento local, `localhost` é considerado ambiente seguro.
-
-## Build e execução de produção
+## Build para GitHub Pages
 
 ```bash
 npm run build
-npm start
+npm run preview
 ```
 
-O servidor Express passa a servir o frontend e o Socket.io na mesma origem, em `http://localhost:3000`.
+O `vite.config.ts` usa `base: './'`, então o conteúdo de `dist/` pode ser publicado diretamente no GitHub Pages sem problemas de rota.
+
+## Teste P2P entre dois usuários
+
+Como o perfil é salvo no `localStorage` da mesma origem, use dois navegadores ou uma janela anônima para testar com dois usuários diferentes:
+
+1. Crie um perfil em cada navegador.
+2. Copie o `@usuario` ou o link de convite de um deles.
+3. Adicione esse `@usuario` como contato no outro.
+4. Abra a conversa e envie mensagens, imagens ou áudios.
+
+O PeerJS precisa de internet para a signaling inicial; depois, dados e mídia trafegam diretamente entre os navegadores quando a conexão P2P é estabelecida.
+
+## Chamadas
+
+As chamadas usam microfone e câmera do navegador e exigem permissão. Em produção, use HTTPS; o GitHub Pages já fornece HTTPS. Para chamadas entre redes com NAT restritivo, pode ser necessário um servidor TURN.
+
+## APK e PWA
+
+O build estático em `dist/` pode ser empacotado futuramente com Capacitor ou usado como base de PWA, sem alterações no backend porque não existe backend.
 
 ## Verificações
 
@@ -57,8 +68,4 @@ npm run typecheck
 npm run build
 ```
 
-## Armazenamento e chamadas
-
-Usuários, sessões e mensagens ficam apenas em memória e são perdidos quando o servidor reinicia. Não são necessários bancos externos, serviços pagos ou chaves de API.
-
-As chamadas usam somente `RTCPeerConnection` e os servidores STUN públicos `stun:stun.l.google.com:19302` e `stun:stun1.l.google.com:19302`. Para chamadas entre redes com NAT restritivo, pode ser necessário configurar um servidor TURN.
+Perfis, contatos e mensagens ficam apenas no navegador e podem ser apagados ao limpar os dados do site. Images e áudios em `localStorage` também estão sujeitos à quota do navegador.

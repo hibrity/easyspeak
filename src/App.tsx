@@ -1,40 +1,47 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Socket } from 'socket.io-client';
+import type { DataConnection, Peer } from 'peerjs';
 import AuthScreen from './components/AuthScreen';
 import CallPanel from './components/CallPanel';
 import ChatWindow from './components/ChatWindow';
 import Sidebar from './components/Sidebar';
-import {
-  clearSession,
-  demoLogin,
-  fetchMessages,
-  fetchUsers,
-  getStoredSession,
-  login,
-  register,
-  saveSession,
-  type Session,
-} from './lib/api';
 import { CallManager } from './lib/callManager';
-import { createSocket } from './lib/socket';
-import type { CallState, ChatMessage, User } from './lib/types';
-import { fileToDataUrl } from './lib/utils';
+import { createPeer } from './lib/peer';
+import {
+  clearProfile,
+  getContacts,
+  getMessages,
+  getStoredProfile,
+  saveContacts,
+  saveMessages,
+  saveProfile,
+} from './lib/storage';
+import type { CallState, ChatMessage, Contact, Profile } from './lib/types';
+import { compressImage, createId, fileToDataUrl } from './lib/utils';
+
+type PeerData =
+  | { type: 'hello'; profile: Profile }
+  | { type: 'typing' }
+  | { type: 'read'; messageId: string }
+  | { type: 'message'; message: ChatMessage };
 
 export default function App() {
-  const [session, setSession] = useState<Session | null>(null);
-  const [users, setUsers] = useState<User[]>([]);
-  const [activeUser, setActiveUser] = useState<User | null>(null);
+  const [profile, setProfile] = useState<Profile | null>(null);
+  const [contacts, setContacts] = useState<Contact[]>([]);
+  const [activeContact, setActiveContact] = useState<Contact | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [onlineUsers, setOnlineUsers] = useState<Set<string>>(new Set());
+  const [onlineContacts, setOnlineContacts] = useState<Set<string>>(new Set());
   const [typing, setTyping] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [callState, setCallState] = useState<CallState | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
-  const socketRef = useRef<Socket | null>(null);
+  const peerRef = useRef<Peer | null>(null);
   const callManagerRef = useRef<CallManager | null>(null);
-  const activeUserRef = useRef<User | null>(null);
+  const connectionsRef = useRef<Map<string, DataConnection>>(new Map());
+  const profileRef = useRef<Profile | null>(null);
+  const activeContactRef = useRef<Contact | null>(null);
+  const peerReadyRef = useRef(false);
   const typingTimerRef = useRef<number | null>(null);
 
   async function run(action: () => Promise<void>) {
@@ -49,190 +56,325 @@ export default function App() {
     }
   }
 
-  async function startSession(nextSession: Session) {
+  function cleanupPeer() {
     callManagerRef.current?.destroy();
-    socketRef.current?.disconnect();
-    const socket = createSocket(nextSession.token);
-    socketRef.current = socket;
-    const callManager = new CallManager(socket, nextSession.user, {
-      onStateChange: setCallState,
-      onLocalStream: setLocalStream,
-      onRemoteStream: setRemoteStream,
-      onError: setError,
-    });
-    callManagerRef.current = callManager;
+    callManagerRef.current = null;
+    connectionsRef.current.forEach((connection) => connection.close());
+    connectionsRef.current.clear();
+    peerRef.current?.destroy();
+    peerRef.current = null;
+    peerReadyRef.current = false;
+    setOnlineContacts(new Set());
+  }
 
-    socket.on('presence:list', (ids: string[]) => setOnlineUsers(new Set(ids)));
-    socket.on('presence', ({ userId, online }: { userId: string; online: boolean }) => {
-      setOnlineUsers((previous) => {
-        const next = new Set(previous);
-        if (online) {
-          next.add(userId);
-        } else {
-          next.delete(userId);
-        }
-        return next;
+  function setupConnection(connection: DataConnection) {
+    connectionsRef.current.set(connection.peer, connection);
+    connection.on('open', () => {
+      setOnlineContacts((previous) => new Set(previous).add(connection.peer));
+      if (profileRef.current) {
+        connection.send({ type: 'hello', profile: profileRef.current });
+      }
+    });
+    connection.on('data', (raw) => {
+      if (!raw || typeof raw !== 'object') {
+        return;
+      }
+      handlePeerData(connection, raw as PeerData);
+    });
+    connection.on('close', () => {
+      if (connectionsRef.current.get(connection.peer) === connection) {
+        connectionsRef.current.delete(connection.peer);
+        setOnlineContacts((previous) => {
+          const next = new Set(previous);
+          next.delete(connection.peer);
+          return next;
+        });
+      }
+    });
+    connection.on('error', (cause) => setError(cause.message || 'Erro na conexão P2P.'));
+  }
+
+  function handlePeerData(connection: DataConnection, data: PeerData) {
+    const currentProfile = profileRef.current;
+    if (!currentProfile) {
+      return;
+    }
+    const contactUsername = connection.peer;
+    if (data.type === 'hello') {
+      const displayName = data.profile?.displayName || contactUsername;
+      setContacts((previous) => {
+        const updated = previous.map((contact) =>
+          contact.username === contactUsername ? { ...contact, displayName } : contact);
+        saveContacts(currentProfile.username, updated);
+        return updated;
       });
-    });
-    socket.on('message:new', (message: ChatMessage) => {
-      const active = activeUserRef.current;
-      if (active && (message.from === active.id || message.to === active.id)) {
-        setMessages((previous) => previous.some((item) => item.id === message.id) ? previous : [...previous, message]);
-      }
-      if (message.to === nextSession.user.id && active?.id === message.from) {
-        socket.emit('messages:read', { peerId: message.from });
-      }
-    });
-    socket.on('messages:read', ({ reader, messageIds }: { reader: string; messageIds: string[] }) => {
-      if (activeUserRef.current?.id === reader) {
-        setMessages((previous) => previous.map((message) =>
-          messageIds.includes(message.id) ? { ...message, status: 'read' } : message));
-      }
-    });
-    socket.on('typing', ({ from }: { from: string }) => {
-      if (activeUserRef.current?.id === from) {
+      setActiveContact((previous) => previous?.username === contactUsername
+        ? { ...previous, displayName }
+        : previous);
+      return;
+    }
+    if (data.type === 'typing') {
+      if (activeContactRef.current?.username === contactUsername) {
         setTyping(true);
         if (typingTimerRef.current) {
           window.clearTimeout(typingTimerRef.current);
         }
         typingTimerRef.current = window.setTimeout(() => setTyping(false), 2500);
       }
-    });
-    socket.on('users:changed', () => {
-      void fetchUsers(nextSession.token).then(setUsers).catch((cause) => setError(cause.message));
-    });
-    socket.on('connect_error', (cause) => setError(cause.message));
+      return;
+    }
+    if (data.type === 'read') {
+      setMessages((previous) => {
+        const updated = previous.map((message) =>
+          message.id === data.messageId ? { ...message, status: 'read' as const } : message);
+        saveMessages(currentProfile.username, contactUsername, updated);
+        return updated;
+      });
+      return;
+    }
+    if (data.type === 'message') {
+      const message = data.message;
+      setMessages((previous) => {
+        if (previous.some((item) => item.id === message.id)) {
+          return previous;
+        }
+        const updated = [...previous, message];
+        saveMessages(currentProfile.username, contactUsername, updated);
+        return updated;
+      });
+      connection.send({ type: 'read', messageId: message.id });
+    }
+  }
 
-    const userList = await fetchUsers(nextSession.token);
-    setUsers(userList);
-    setSession(nextSession);
-    saveSession(nextSession);
+  function handleIncomingConnection(connection: DataConnection) {
+    setupConnection(connection);
+    const currentProfile = profileRef.current;
+    if (!currentProfile) {
+      return;
+    }
+    const saved = getContacts(currentProfile.username);
+    if (!saved.some((contact) => contact.username === connection.peer)) {
+      const updated = [...saved, { username: connection.peer, displayName: connection.peer }];
+      saveContacts(currentProfile.username, updated);
+      setContacts(updated);
+    }
+  }
+
+  function connectToContact(contact: Contact) {
+    const peer = peerRef.current;
+    if (!peer || !peerReadyRef.current) {
+      return;
+    }
+    const existing = connectionsRef.current.get(contact.username);
+    if (existing?.open) {
+      return;
+    }
+    existing?.close();
+    setupConnection(peer.connect(contact.username, { reliable: true }));
+  }
+
+  function startPeer(nextProfile: Profile) {
+    cleanupPeer();
+    profileRef.current = nextProfile;
+    setProfile(nextProfile);
+    saveProfile(nextProfile);
+    setContacts(getContacts(nextProfile.username));
+    const peer = createPeer(nextProfile.username);
+    peerRef.current = peer;
+    const callManager = new CallManager(peer, nextProfile, {
+      onStateChange: setCallState,
+      onLocalStream: setLocalStream,
+      onRemoteStream: setRemoteStream,
+      onError: setError,
+    });
+    callManagerRef.current = callManager;
+    peer.on('open', () => {
+      peerReadyRef.current = true;
+      setError(null);
+      const saved = getContacts(nextProfile.username);
+      setContacts(saved);
+      saved.forEach(connectToContact);
+    });
+    peer.on('connection', handleIncomingConnection);
+    peer.on('error', (peerError) => {
+      if (peerError.type === 'unavailable-id') {
+        clearProfile();
+        profileRef.current = null;
+        setProfile(null);
+        setContacts([]);
+        setError('Este @usuario já está em uso. Escolha outro nome de usuário.');
+      } else {
+        setError(peerError.message);
+      }
+    });
+    peer.on('disconnected', () => {
+      setError('A conexão com o servidor de signaling foi perdida. Recarregue a página.');
+    });
   }
 
   useEffect(() => {
-    const stored = getStoredSession();
+    const stored = getStoredProfile();
     if (stored) {
-      void run(() => startSession(stored));
+      void run(async () => startPeer(stored));
     }
     return () => {
-      callManagerRef.current?.destroy();
-      socketRef.current?.disconnect();
+      cleanupPeer();
       if (typingTimerRef.current) {
         window.clearTimeout(typingTimerRef.current);
       }
     };
   }, []);
 
-  function handleLogin(username: string, password: string) {
+  function handleProfileSubmit(displayName: string, username: string) {
     void run(async () => {
-      const nextSession = await login(username, password);
-      await startSession(nextSession);
+      const cleanUsername = username.trim().replace(/^@/, '').toLowerCase();
+      if (!/^[a-z0-9][a-z0-9_-]{2,31}$/.test(cleanUsername)) {
+        throw new Error('Use de 3 a 32 caracteres: letras, números, _ ou -.');
+      }
+      if (!displayName.trim()) {
+        throw new Error('Informe seu nome de exibição.');
+      }
+      startPeer({ username: cleanUsername, displayName: displayName.trim() });
     });
   }
 
-  function handleRegister(displayName: string, username: string, password: string) {
-    void run(async () => {
-      const nextSession = await register(displayName, username, password);
-      await startSession(nextSession);
-    });
-  }
-
-  function handleDemo() {
-    void run(async () => {
-      const nextSession = await demoLogin();
-      await startSession(nextSession);
-    });
-  }
-
-  function handleLogout() {
-    callManagerRef.current?.destroy();
-    socketRef.current?.disconnect();
-    clearSession();
-    setSession(null);
-    setUsers([]);
-    setActiveUser(null);
-    activeUserRef.current = null;
+  function handleChangeProfile() {
+    cleanupPeer();
+    clearProfile();
+    profileRef.current = null;
+    activeContactRef.current = null;
+    setProfile(null);
+    setContacts([]);
+    setActiveContact(null);
     setMessages([]);
-    setOnlineUsers(new Set());
     setCallState(null);
     setError(null);
   }
 
-  function selectUser(user: User) {
-    if (!session) {
+  function selectContact(contact: Contact) {
+    const currentProfile = profileRef.current;
+    if (!currentProfile) {
       return;
     }
-    activeUserRef.current = user;
-    setActiveUser(user);
-    setMessages([]);
+    activeContactRef.current = contact;
+    setActiveContact(contact);
     setTyping(false);
-    void fetchMessages(session.token, user.id)
-      .then((history) => {
-        setMessages(history);
-        socketRef.current?.emit('messages:read', { peerId: user.id });
-      })
-      .catch((cause) => setError(cause.message));
+    setMessages(getMessages(currentProfile.username, contact.username));
+    connectToContact(contact);
   }
 
-  function backToUsers() {
-    activeUserRef.current = null;
-    setActiveUser(null);
+  function backToContacts() {
+    activeContactRef.current = null;
+    setActiveContact(null);
     setMessages([]);
   }
 
-  function sendText(text: string) {
-    if (!activeUserRef.current || !socketRef.current) {
+  function addContact(username: string) {
+    const currentProfile = profileRef.current;
+    if (!currentProfile) {
       return;
     }
-    socketRef.current.emit('message:send', {
-      to: activeUserRef.current.id,
-      kind: 'text',
-      text,
-    }, (response: { ok: boolean; error?: string }) => {
-      if (!response.ok) {
-        setError(response.error || 'Falha ao enviar mensagem.');
-      }
+    const cleanUsername = username.trim().replace(/^@/, '').toLowerCase();
+    if (!/^[a-z0-9][a-z0-9_-]{2,31}$/.test(cleanUsername)) {
+      setError('Informe um @usuario válido.');
+      return;
+    }
+    if (cleanUsername === currentProfile.username) {
+      setError('Você não pode adicionar a si mesmo.');
+      return;
+    }
+    const saved = getContacts(currentProfile.username);
+    const existing = saved.find((contact) => contact.username === cleanUsername);
+    if (existing) {
+      selectContact(existing);
+      return;
+    }
+    const contact = { username: cleanUsername, displayName: cleanUsername };
+    const updated = [...saved, contact];
+    saveContacts(currentProfile.username, updated);
+    setContacts(updated);
+    connectToContact(contact);
+  }
+
+  function sendPeerMessage(message: ChatMessage) {
+    const currentProfile = profileRef.current;
+    const contact = activeContactRef.current;
+    if (!currentProfile || !contact) {
+      return;
+    }
+    const connection = connectionsRef.current.get(contact.username);
+    if (!connection?.open) {
+      setError('Contato offline. Tente enviar novamente em instantes.');
+      connectToContact(contact);
+      return;
+    }
+    connection.send({ type: 'message', message });
+    setMessages((previous) => {
+      const updated = [...previous, message];
+      saveMessages(currentProfile.username, contact.username, updated);
+      return updated;
     });
   }
 
-  async function sendFile(file: File, kind: 'image' | 'file') {
-    if (!activeUserRef.current || !socketRef.current) {
+  function sendText(text: string) {
+    const contact = activeContactRef.current;
+    const currentProfile = profileRef.current;
+    if (!contact || !currentProfile) {
+      return;
+    }
+    sendPeerMessage({
+      id: createId(),
+      from: currentProfile.username,
+      to: contact.username,
+      kind: 'text',
+      text,
+      createdAt: new Date().toISOString(),
+      status: 'sent',
+    });
+  }
+
+  async function sendImage(file: File) {
+    const contact = activeContactRef.current;
+    const currentProfile = profileRef.current;
+    if (!contact || !currentProfile) {
       return;
     }
     try {
-      const dataUrl = await fileToDataUrl(file);
-      socketRef.current.emit('message:send', {
-        to: activeUserRef.current.id,
-        kind,
+      const dataUrl = await compressImage(file);
+      sendPeerMessage({
+        id: createId(),
+        from: currentProfile.username,
+        to: contact.username,
+        kind: 'image',
         dataUrl,
         name: file.name,
-        mimeType: file.type,
-      }, (response: { ok: boolean; error?: string }) => {
-        if (!response.ok) {
-          setError(response.error || 'Falha ao enviar arquivo.');
-        }
+        mimeType: 'image/jpeg',
+        createdAt: new Date().toISOString(),
+        status: 'sent',
       });
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Falha ao ler o arquivo.');
+      setError(cause instanceof Error ? cause.message : 'Falha ao enviar a imagem.');
     }
   }
 
   async function sendAudio(blob: Blob) {
-    if (!activeUserRef.current || !socketRef.current) {
+    const contact = activeContactRef.current;
+    const currentProfile = profileRef.current;
+    if (!contact || !currentProfile) {
       return;
     }
     try {
       const dataUrl = await fileToDataUrl(blob);
-      socketRef.current.emit('message:send', {
-        to: activeUserRef.current.id,
+      sendPeerMessage({
+        id: createId(),
+        from: currentProfile.username,
+        to: contact.username,
         kind: 'audio',
         dataUrl,
         name: `audio-${Date.now()}.webm`,
         mimeType: blob.type || 'audio/webm',
-      }, (response: { ok: boolean; error?: string }) => {
-        if (!response.ok) {
-          setError(response.error || 'Falha ao enviar áudio.');
-        }
+        createdAt: new Date().toISOString(),
+        status: 'sent',
       });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Falha ao enviar áudio.');
@@ -240,64 +382,71 @@ export default function App() {
   }
 
   function sendTyping() {
-    if (activeUserRef.current) {
-      socketRef.current?.emit('typing', { to: activeUserRef.current.id });
+    const contact = activeContactRef.current;
+    if (!contact) {
+      return;
     }
+    connectionsRef.current.get(contact.username)?.send({ type: 'typing' });
   }
 
   function startCall(callType: 'voice' | 'video') {
-    if (!activeUserRef.current || !callManagerRef.current) {
+    const contact = activeContactRef.current;
+    if (!contact || !callManagerRef.current) {
       return;
     }
-    void callManagerRef.current.startCall(activeUserRef.current, callType)
+    void callManagerRef.current.startCall(contact.username, callType, contact.displayName)
       .catch((cause) => setError(cause instanceof Error ? cause.message : 'Falha ao iniciar chamada.'));
   }
 
-  if (!session) {
+  if (!profile) {
     return (
       <AuthScreen
         busy={busy}
         error={error}
-        onLogin={handleLogin}
-        onRegister={handleRegister}
-        onDemo={handleDemo}
+        onSubmit={handleProfileSubmit}
       />
     );
   }
 
+  const inviteLink = `${window.location.origin}${window.location.pathname}?add=${encodeURIComponent(profile.username)}`;
+  const initialAddUsername = new URLSearchParams(window.location.search).get('add') || '';
+
   return (
     <div className="flex h-screen overflow-hidden bg-slate-950 text-white">
-      <aside className={`${activeUser ? 'hidden md:block' : 'block'} w-full shrink-0 border-r border-slate-800 md:w-80`}>
+      <aside className={`${activeContact ? 'hidden md:block' : 'block'} w-full shrink-0 border-r border-slate-800 md:w-80`}>
         <Sidebar
-          currentUser={session.user}
-          users={users}
-          onlineUsers={onlineUsers}
-          activeUser={activeUser}
-          onSelectUser={selectUser}
-          onLogout={handleLogout}
+          profile={profile}
+          contacts={contacts}
+          onlineContacts={onlineContacts}
+          activeContact={activeContact}
+          inviteLink={inviteLink}
+          initialAddUsername={initialAddUsername}
+          onSelectContact={selectContact}
+          onAddContact={addContact}
+          onChangeProfile={handleChangeProfile}
         />
       </aside>
-      <main className={`${activeUser ? 'block' : 'hidden md:block'} min-w-0 flex-1`}>
-        {activeUser ? (
+      <main className={`${activeContact ? 'block' : 'hidden md:block'} min-w-0 flex-1`}>
+        {activeContact ? (
           <ChatWindow
-            currentUser={session.user}
-            peer={activeUser}
+            profile={profile}
+            contact={activeContact}
             messages={messages}
-            online={onlineUsers.has(activeUser.id)}
+            online={onlineContacts.has(activeContact.username)}
             typing={typing}
             onSendText={sendText}
-            onSendFile={(file, kind) => void sendFile(file, kind)}
+            onSendImage={(file) => void sendImage(file)}
             onSendAudio={(blob) => void sendAudio(blob)}
             onTyping={sendTyping}
             onStartCall={startCall}
-            onBack={backToUsers}
+            onBack={backToContacts}
             onError={setError}
           />
         ) : (
           <div className="flex h-full flex-col items-center justify-center p-8 text-center">
             <span className="flex h-20 w-20 items-center justify-center rounded-3xl bg-emerald-500 text-2xl font-black text-slate-950">ES</span>
             <h1 className="mt-6 text-3xl font-bold">Bem-vindo ao EasySpeak</h1>
-            <p className="mt-2 max-w-md text-slate-400">Selecione um contato para conversar, enviar arquivos ou iniciar uma chamada de voz e vídeo.</p>
+            <p className="mt-2 max-w-md text-slate-400">Adicione contatos pelo @usuario para conversar P2P, enviar imagens e áudios ou iniciar chamadas.</p>
           </div>
         )}
       </main>
