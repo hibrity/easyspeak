@@ -53,6 +53,17 @@ O chat ficará em `http://localhost:5173` e o Tinode em `http://localhost:6060`.
 
 Para usar em outro servidor, altere `VITE_TINODE_URL` para o endereço público do Tinode antes de buildar a imagem.
 
+## GitHub Pages
+
+O workflow `.github/workflows/pages.yml` gera e publica o site quando há uma alteração no `main`.
+
+Para usar um servidor Tinode próprio no site publicado, configure no GitHub:
+
+- Variável de repositório `VITE_TINODE_URL` com a URL do servidor.
+- Secret de repositório `VITE_TINODE_API_KEY` com a chave de API.
+
+Sem essas configurações, o site usa o sandbox do Tinode como endereço padrão e permite informar a chave na tela de login.
+
 ## Verificações
 
 ```bash
