@@ -64,11 +64,7 @@ export default function App() {
     if (reconnectTimerRef.current || peerRef.current !== peer) {
       return;
     }
-    if (reconnectAttemptsRef.current >= 5) {
-      setError('Não foi possível reconectar ao signaling. Recarregue a página.');
-      return;
-    }
-    const delay = 1000 * 2 ** reconnectAttemptsRef.current;
+    const delay = Math.min(1000 * 2 ** reconnectAttemptsRef.current, 30000);
     reconnectAttemptsRef.current += 1;
     reconnectTimerRef.current = window.setTimeout(() => {
       reconnectTimerRef.current = null;
@@ -78,7 +74,12 @@ export default function App() {
       try {
         peer.reconnect();
       } catch {
-        schedulePeerReconnect(peer);
+        const currentProfile = profileRef.current;
+        if (currentProfile && reconnectAttemptsRef.current >= 3) {
+          startPeer(currentProfile, true);
+        } else {
+          schedulePeerReconnect(peer);
+        }
       }
     }, delay);
   }
@@ -246,8 +247,18 @@ export default function App() {
       if (peerError.type === 'unavailable-id') {
         if (!activateImmediately) {
           profileRef.current = null;
+          setError('Este @usuario já está em uso. Escolha outro nome de usuário.');
+        } else if (profileRef.current) {
+          const nextProfile = profileRef.current;
+          if (reconnectTimerRef.current) {
+            window.clearTimeout(reconnectTimerRef.current);
+          }
+          reconnectTimerRef.current = window.setTimeout(() => {
+            if (profileRef.current === nextProfile) {
+              startPeer(nextProfile, true);
+            }
+          }, 5000);
         }
-        setError('Este @usuario já está em uso. Toque em Trocar para escolher outro.');
       } else {
         setError(peerError.message);
         const errorType = String(peerError.type);
@@ -259,7 +270,6 @@ export default function App() {
     });
     peer.on('disconnected', () => {
       peerReadyRef.current = false;
-      setError('Conexão de signaling perdida. Reconectando...');
       schedulePeerReconnect(peer);
     });
   }
