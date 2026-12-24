@@ -5,7 +5,7 @@ import CallPanel from './components/CallPanel';
 import ChatWindow from './components/ChatWindow';
 import Sidebar from './components/Sidebar';
 import { CallManager } from './lib/callManager';
-import { createPeer } from './lib/peer';
+import { createPeer, peerIdForUsername, sanitizeUsername, usernameFromPeerId } from './lib/peer';
 import {
   clearProfile,
   getContacts,
@@ -35,6 +35,7 @@ export default function App() {
   const [typing, setTyping] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [signalStatus, setSignalStatus] = useState<'connecting' | 'connected' | 'reconnecting'>('connecting');
   const [callState, setCallState] = useState<CallState | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
@@ -102,9 +103,10 @@ export default function App() {
   }
 
   function setupConnection(connection: DataConnection) {
-    connectionsRef.current.set(connection.peer, connection);
+    const username = usernameFromPeerId(connection.peer);
+    connectionsRef.current.set(username, connection);
     connection.on('open', () => {
-      setOnlineContacts((previous) => new Set(previous).add(connection.peer));
+      setOnlineContacts((previous) => new Set(previous).add(username));
       if (profileRef.current) {
         connection.send({ type: 'hello', profile: profileRef.current });
       }
@@ -116,16 +118,21 @@ export default function App() {
       handlePeerData(connection, raw as PeerData);
     });
     connection.on('close', () => {
-      if (connectionsRef.current.get(connection.peer) === connection) {
-        connectionsRef.current.delete(connection.peer);
+      if (connectionsRef.current.get(username) === connection) {
+        connectionsRef.current.delete(username);
         setOnlineContacts((previous) => {
           const next = new Set(previous);
-          next.delete(connection.peer);
+          next.delete(username);
           return next;
         });
       }
     });
-    connection.on('error', (cause) => setError(cause.message || 'Erro na conexão P2P.'));
+    connection.on('error', (cause) => {
+      const message = String(cause.type) === 'peer-unavailable'
+        ? 'Contato offline ou ainda não abriu o EasySpeak.'
+        : cause.message || 'Erro na conexão P2P.';
+      setError(message);
+    });
   }
 
   function handlePeerData(connection: DataConnection, data: PeerData) {
@@ -133,7 +140,7 @@ export default function App() {
     if (!currentProfile) {
       return;
     }
-    const contactUsername = connection.peer;
+    const contactUsername = usernameFromPeerId(connection.peer);
     if (data.type === 'hello') {
       const displayName = data.profile?.displayName || contactUsername;
       setContacts((previous) => {
@@ -181,14 +188,15 @@ export default function App() {
   }
 
   function handleIncomingConnection(connection: DataConnection) {
+    const username = usernameFromPeerId(connection.peer);
     setupConnection(connection);
     const currentProfile = profileRef.current;
     if (!currentProfile) {
       return;
     }
     const saved = getContacts(currentProfile.username);
-    if (!saved.some((contact) => contact.username === connection.peer)) {
-      const updated = [...saved, { username: connection.peer, displayName: connection.peer }];
+    if (!saved.some((contact) => contact.username === username)) {
+      const updated = [...saved, { username, displayName: username }];
       saveContacts(currentProfile.username, updated);
       setContacts(updated);
     }
@@ -204,11 +212,12 @@ export default function App() {
       return;
     }
     existing?.close();
-    setupConnection(peer.connect(contact.username, { reliable: true }));
+    setupConnection(peer.connect(peerIdForUsername(contact.username), { reliable: true }));
   }
 
   function startPeer(nextProfile: Profile, activateImmediately: boolean) {
     cleanupPeer();
+    setSignalStatus('connecting');
     profileRef.current = nextProfile;
     if (activateImmediately) {
       setProfile(nextProfile);
@@ -230,6 +239,7 @@ export default function App() {
         reconnectTimerRef.current = null;
       }
       peerReadyRef.current = true;
+      setSignalStatus('connected');
       saveProfile(nextProfile);
       setProfile(nextProfile);
       setError(null);
@@ -244,11 +254,13 @@ export default function App() {
     });
     peer.on('connection', handleIncomingConnection);
     peer.on('error', (peerError) => {
-      if (peerError.type === 'unavailable-id') {
+      const errorType = String(peerError.type);
+      if (errorType === 'unavailable-id') {
         if (!activateImmediately) {
           profileRef.current = null;
           setError('Este @usuario já está em uso. Escolha outro nome de usuário.');
         } else if (profileRef.current) {
+          setSignalStatus('reconnecting');
           const nextProfile = profileRef.current;
           if (reconnectTimerRef.current) {
             window.clearTimeout(reconnectTimerRef.current);
@@ -259,18 +271,27 @@ export default function App() {
             }
           }, 5000);
         }
-      } else {
-        setError(peerError.message);
-        const errorType = String(peerError.type);
-        if (errorType === 'network' || errorType === 'server-error' || errorType === 'disconnected') {
-          peerReadyRef.current = false;
-          schedulePeerReconnect(peer);
-        }
+        return;
+      }
+      if (errorType === 'peer-unavailable') {
+        setError('Contato offline ou ainda não abriu o EasySpeak.');
+        return;
+      }
+      setError(peerError.message);
+      if (errorType === 'network' || errorType === 'server-error' || errorType === 'disconnected') {
+        peerReadyRef.current = false;
+        setSignalStatus('reconnecting');
+        schedulePeerReconnect(peer);
       }
     });
     peer.on('disconnected', () => {
       peerReadyRef.current = false;
-      schedulePeerReconnect(peer);
+      setSignalStatus('reconnecting');
+      try {
+        peer.reconnect();
+      } catch {
+        schedulePeerReconnect(peer);
+      }
     });
   }
 
@@ -289,7 +310,7 @@ export default function App() {
 
   function handleProfileSubmit(displayName: string, username: string) {
     void run(async () => {
-      const cleanUsername = username.trim().replace(/^@/, '').toLowerCase();
+      const cleanUsername = sanitizeUsername(username);
       if (!/^[a-z0-9][a-z0-9_-]{2,31}$/.test(cleanUsername)) {
         throw new Error('Use de 3 a 32 caracteres: letras, números, _ ou -.');
       }
@@ -340,7 +361,7 @@ export default function App() {
     if (!currentProfile) {
       return;
     }
-    const cleanUsername = username.trim().replace(/^@/, '').toLowerCase();
+    const cleanUsername = sanitizeUsername(username);
     if (!/^[a-z0-9][a-z0-9_-]{2,31}$/.test(cleanUsername)) {
       setError('Informe um @usuario válido.');
       return;
@@ -478,7 +499,18 @@ export default function App() {
   const initialAddUsername = new URLSearchParams(window.location.search).get('add') || '';
 
   return (
-    <div className="flex h-screen overflow-hidden bg-slate-950 text-white">
+    <div className="flex h-screen flex-col overflow-hidden bg-slate-950 text-white">
+      <div className={`flex items-center justify-between gap-3 px-4 py-2 text-xs ${signalStatus === 'connected' ? 'bg-emerald-950 text-emerald-300' : 'bg-yellow-950 text-yellow-300'}`}>
+        <span className="font-semibold">
+          {signalStatus === 'connected'
+            ? `Conectado como @${profile.username}`
+            : signalStatus === 'connecting'
+              ? 'Conectando...'
+              : 'Reconectando...'}
+        </span>
+        {error && <span className="truncate text-[11px] opacity-80">{error}</span>}
+      </div>
+      <div className="flex min-h-0 flex-1">
       <aside className={`${activeContact ? 'hidden md:block' : 'block'} w-full shrink-0 border-r border-slate-800 md:w-80`}>
         <Sidebar
           profile={profile}
@@ -516,6 +548,7 @@ export default function App() {
           </div>
         )}
       </main>
+      </div>
       <CallPanel
         call={callState}
         localStream={localStream}

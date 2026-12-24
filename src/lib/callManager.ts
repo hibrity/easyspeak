@@ -1,5 +1,6 @@
 import type { MediaConnection, Peer } from 'peerjs';
 import type { CallState, CallType, Profile } from './types';
+import { peerIdForUsername, usernameFromPeerId } from './peer';
 import { createId } from './utils';
 
 interface CallCallbacks {
@@ -40,7 +41,7 @@ export class CallManager {
     });
     try {
       const stream = await this.getLocalStream(callType);
-      const call = this.peer.call(contactUsername, stream, {
+      const call = this.peer.call(peerIdForUsername(contactUsername), stream, {
         metadata: {
           callType,
           fromName: this.currentUser.displayName,
@@ -143,7 +144,10 @@ export class CallManager {
       }
     });
     call.on('error', (error) => {
-      this.callbacks.onError(error.message || 'Erro na chamada.');
+      const message = String(error.type) === 'peer-unavailable'
+        ? 'Contato offline ou ainda não abriu o EasySpeak.'
+        : error.message || 'Erro na chamada.';
+      this.callbacks.onError(message);
       this.endCall();
     });
   }
@@ -157,7 +161,7 @@ export class CallManager {
     this.mediaConnection = call;
     this.setState({
       callId: createId(),
-      peerId: call.peer,
+      peerId: usernameFromPeerId(call.peer),
       peerName: call.metadata?.fromName || call.peer,
       callType,
       direction: 'incoming',

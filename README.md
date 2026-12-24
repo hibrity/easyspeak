@@ -42,6 +42,14 @@ npm run preview
 
 O `vite.config.ts` usa `base: './'`, então o conteúdo de `dist/` pode ser publicado diretamente no GitHub Pages sem problemas de rota.
 
+## Rede e signaling
+
+- Os IDs PeerJS internos usam o prefixo `easyspeak-`; a interface exibe somente `@usuario`.
+- O PeerJS usa `debug: 2` e `pingInterval: 5000` para manter a conexão viva.
+- São configurados STUN do Google, STUN global do Twilio e reconexão automática.
+- Para usar TURN OpenRelay, defina `VITE_TURN_USERNAME` e `VITE_TURN_CREDENTIAL` no build. As credenciais não ficam fixadas no repositório.
+- A barra de status mostra `Conectado como @usuario` ou `Reconectando...`.
+
 ## Teste P2P entre dois usuários
 
 Como o perfil é salvo no `localStorage` da mesma origem, use dois navegadores ou uma janela anônima para testar com dois usuários diferentes:
@@ -69,4 +77,4 @@ npm run typecheck
 npm run build
 ```
 
-Perfis, contatos e mensagens ficam apenas no navegador e podem ser apagados ao limpar os dados do site. Images e áudios em `localStorage` também estão sujeitos à quota do navegador.
+Perfis, contatos e mensagens ficam apenas no navegador e podem ser apagados ao limpar os dados do site. Imagens e áudios em `localStorage` também estão sujeitos à quota do navegador.
