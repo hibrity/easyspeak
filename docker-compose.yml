@@ -22,5 +22,16 @@ services:
     ports:
       - "6060:6060"
 
+  web:
+    build:
+      context: .
+      args:
+        VITE_TINODE_URL: ${VITE_TINODE_URL:-http://localhost:6060}
+        VITE_TINODE_API_KEY: ${VITE_TINODE_API_KEY:-}
+    depends_on:
+      - tinode
+    ports:
+      - "5173:80"
+
 volumes:
   postgres_data:
